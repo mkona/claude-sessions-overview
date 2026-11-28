@@ -7,6 +7,9 @@ import { ActiveChat, ChatPanel, ChatPanelDeps, CHAT_VIEW_TYPE, chatPanelOptions,
 export interface ChatManagerDeps extends ChatPanelDeps {
   /** Where the list of open chat tabs is remembered so a window reload can restore them. */
   state?: vscode.Memento;
+  /** Sessions open in the claude CLI instead, so restored chat tabs are handed over there. */
+  terminalMode?: () => boolean;
+  openInTerminal?: (sessionId: string, cwd: string, title?: string) => Promise<void>;
 }
 
 export type { ActiveChat } from './chatPanel';
@@ -30,6 +33,8 @@ export class ChatManager implements vscode.Disposable {
   private readonly activeEmitter = new vscode.EventEmitter<ActiveChat | undefined>();
   private readonly ownedEmitter = new vscode.EventEmitter<void>();
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly handoffs: { sessionId: string; cwd: string; title?: string }[] = [];
+  private handedOff = false;
   private readonly pendingRestore: { panel: vscode.WebviewPanel; sessionId: string; timer: NodeJS.Timeout }[] = [];
   private activePanel?: ChatPanel;
   private activeChat?: ActiveChat;
@@ -164,6 +169,7 @@ export class ChatManager implements vscode.Disposable {
 
   private async runRecovery(saved: SavedChat[]): Promise<void> {
     await delay(RECOVER_GRACE_MS);
+    if (this.deps.terminalMode?.()) return this.handOffToTerminals(saved);
     const stored = this.deps.state?.get<SavedChat[]>(OPEN_CHATS_KEY, []) ?? [];
     const candidates = [...saved, ...stored].filter((c) => c && typeof c.cwd === 'string' && c.cwd.length > 0);
     if (!candidates.length) return;
@@ -191,6 +197,34 @@ export class ChatManager implements vscode.Disposable {
       this.track(panel);
     }
     if (reopen.length) this.deps.log.appendLine(`Reopened ${reopen.length} chat tab(s) after the extension host started.`);
+  }
+
+  /** Opening terminals while the window is still restoring its editors loses them, so this runs after recovery's wait. */
+  private async handOffToTerminals(saved: SavedChat[]): Promise<void> {
+    const stored = this.deps.state?.get<SavedChat[]>(OPEN_CHATS_KEY, []) ?? [];
+    const candidates = [...saved, ...stored].filter((c) => c && typeof c.cwd === 'string' && c.cwd.length > 0);
+    if (!candidates.length && !this.handoffs.length && !this.chatTabs().length) {
+      this.handedOff = true;
+      return;
+    }
+    for (let waited = 0; waited < RECOVER_TAB_WAIT_MS && !this.chatTabs().length && !this.handoffs.length; waited += RECOVER_POLL_MS) {
+      await delay(RECOVER_POLL_MS);
+    }
+    const open = [...this.handoffs];
+    this.handoffs.length = 0;
+    this.handedOff = true;
+    for (const tab of this.chatTabs()) {
+      const chat = candidates.find((c) => chatTabTitle(c.title) === tab.label);
+      await vscode.window.tabGroups.close(tab, true);
+      if (chat?.sessionId) open.push({ sessionId: chat.sessionId, cwd: chat.cwd, title: chat.title });
+    }
+    await this.deps.state?.update(OPEN_CHATS_KEY, []);
+    const seen = new Set<string>();
+    for (const chat of open) {
+      if (seen.has(chat.sessionId)) continue;
+      seen.add(chat.sessionId);
+      await this.deps.openInTerminal?.(chat.sessionId, chat.cwd, chat.title);
+    }
   }
 
   private chatTabs(): vscode.Tab[] {
@@ -303,6 +337,14 @@ export class ChatManager implements vscode.Disposable {
     const sessionId = typeof s.sessionId === 'string' ? s.sessionId : undefined;
     const cwd = typeof s.cwd === 'string' ? s.cwd : undefined;
     const title = (typeof s.title === 'string' && s.title) || panel.title || 'Claude';
+    if (this.deps.terminalMode?.()) {
+      panel.dispose();
+      if (sessionId && cwd) {
+        if (this.handedOff) await this.deps.openInTerminal?.(sessionId, cwd, title);
+        else this.handoffs.push({ sessionId, cwd, title });
+      }
+      return;
+    }
     if (sessionId && this.panels.some((p) => p.sessionId === sessionId)) {
       panel.dispose();
       return;

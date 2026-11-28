@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import type { ClaudeCatalog } from '../agent/catalog';
 import { resolveClaudeExecutable } from '../agent/claudePath';
 import { PermissionAnswer, PermissionAsk, RunnerEvents, SessionRunner } from '../agent/runner';
-import { isPidAlive } from '../store';
+import { isPidAlive, stopProcess } from '../store';
 import { Entrypoint, entrypointLabel, SessionInfo } from '../types';
 import { ChatModel, toolTitle } from './chatModel';
 import {
@@ -686,7 +686,7 @@ export class ChatPanel implements vscode.Disposable {
       'Take Over',
     );
     if (choice !== 'Take Over' || this.disposed) return;
-    const stopped = !pid || (await signalAndWait(pid, 'SIGTERM', 5000)) || (await signalAndWait(pid, 'SIGKILL', 2000));
+    const stopped = !pid || (await stopProcess(pid));
     if (this.disposed) return;
     if (!stopped) {
       this.post({ type: 'error', message: `Could not stop the Claude process (pid ${pid}).` });
@@ -983,21 +983,6 @@ async function exists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function signalAndWait(pid: number, signal: NodeJS.Signals, timeoutMs: number): Promise<boolean> {
-  try {
-    process.kill(pid, signal);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    return false;
-  }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return true;
-    await delay(150);
-  }
-  return !isPidAlive(pid);
 }
 
 function delay(ms: number): Promise<void> {

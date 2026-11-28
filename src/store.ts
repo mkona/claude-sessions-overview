@@ -36,6 +36,25 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
+/** SIGTERM, then SIGKILL if the process is still there; true once it is gone. */
+export async function stopProcess(pid: number): Promise<boolean> {
+  return (await signalAndWait(pid, 'SIGTERM', 5000)) || (await signalAndWait(pid, 'SIGKILL', 2000));
+}
+
+async function signalAndWait(pid: number, signal: NodeJS.Signals, timeoutMs: number): Promise<boolean> {
+  try {
+    process.kill(pid, signal);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return !isPidAlive(pid);
+}
+
 /**
  * Claude leaves ~/.claude/sessions/<pid>.json behind when it is killed or crashes, and pids are recycled
  * within a day on a busy machine, so a pid that answers signals is not proof that the session still runs:

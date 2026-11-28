@@ -1,16 +1,24 @@
 # Claude Sessions
 
-Every Claude Code session on this machine — CLI, VS Code extension, Desktop and SDK, across all projects — in one VS Code window, with a chat tab you can talk in.
+Every Claude Code session on this machine — CLI, VS Code extension, Desktop and SDK, across all projects — in one VS Code window, each one running in the real `claude` CLI in an editor tab.
 
 ## The one-window layout
 
 | Where | What |
 | --- | --- |
 | Primary sidebar | **Sessions**: every session on the machine, grouped by project. Hover a project header for **+** to start a session there. |
-| Editor area | A **chat tab** per session. Resume any session from any project, send prompts, answer permission prompts and questions. |
+| Editor area | A **CLI tab** per session: the real `claude --resume <id>` running in the session's project folder, so every command, shortcut and setting works as in your terminal. |
 | Secondary sidebar | **Session Changes**: the files the active session edited. Click one for a native diff against the content before the session touched it. |
 
 Because this is a normal workbench window, everything else in VS Code keeps working on those files: git, search, SCM, compare, remote/SFTP extensions, your keybindings. Each session's project folder is added to the window as a workspace folder so those features can see it (turn that off with `claudeSessions.addProjectToWorkspace`).
+
+Clicking a session that is still running somewhere else asks to **Take over**: that claude process is stopped and the session resumes here. CLI tabs come back after a window reload (as `claude --resume`). New sessions start with `claude --session-id <new id>`, so the Session Changes view follows them from the first edit.
+
+Set `claudeSessions.sessionView` to `chat` for the extension's own chat tab (built on the Agent SDK) instead of the CLI; the next section describes it.
+
+### SFTP
+
+The SFTP extension (kreare / Natizyskunk / liximomo) keeps one active profile for the whole window and switches it to the `defaultProfile` of whichever `sftp.json` it loaded last, so with several projects open it would upload to and compare against the wrong profile. Claude Sessions sets the SFTP profile to the `defaultProfile` of the project you are in — the active session tab or the active file — whenever that changes, and makes SFTP load the config of a project folder added after it started. SFTP's own **Set Profile** picker still lists every open project's profiles; use the status bar item (`project: profile`) or **SFTP: Set Profile for This Project** instead, which lists only the current project's profiles and remembers the choice per project.
 
 Set `claudeSessions.openIn` to `projectWindow` to get the pre-0.5 behavior back: clicking a session focuses the VS Code window that has that project open instead of opening a chat tab. The **Open in Project Window** and **Focus Project Window** context-menu items do that for a single session either way.
 
@@ -29,7 +37,7 @@ A **here** badge marks sessions whose Claude process this window runs; the open 
 
 Right-click a session for: Go to Session, Resume in Terminal Here, Open in Project Window, Focus Project Window, Open Transcript File, Copy Session ID. Click a project header to collapse or expand it; the toolbar has Collapse All.
 
-## The chat tab
+## The chat tab (`sessionView: chat`)
 
 - Markdown answers, thinking blocks, and one compact row per tool call (expand for its output). Edit and Write rows show `+a −b` and open a diff.
 - Permission prompts appear above the composer with a before/after diff: **Allow**, **Allow for session**, **Deny** (with an optional reason). Enter allows, Escape denies.
@@ -58,7 +66,8 @@ Set `claudeSessions.claudeDir` if your Claude config lives elsewhere, and `claud
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `claudeSessions.openIn` | `thisWindow` | Clicking a session opens a chat tab here, or focuses the project's window. |
+| `claudeSessions.sessionView` | `terminal` | Open sessions in the claude CLI (`terminal`) or the extension's own chat tab (`chat`). |
+| `claudeSessions.openIn` | `thisWindow` | Clicking a session opens it here, or focuses the project's window. |
 | `claudeSessions.addProjectToWorkspace` | `true` | Add a session's project folder to this window as a workspace folder. |
 | `claudeSessions.defaultPermissionMode` | `default` | Permission mode new chats start in. |
 | `claudeSessions.defaultModel` | `` | Model new chats start with; empty uses the CLI default. |

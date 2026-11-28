@@ -257,7 +257,7 @@ function bestFolderMatch(folders: string[], cwd: string): string | undefined {
   return best;
 }
 
-async function parentPids(pid: number, depth: number): Promise<number[]> {
+export async function parentPids(pid: number, depth: number): Promise<number[]> {
   const chain: number[] = [];
   let current = pid;
   for (let i = 0; i < depth; i++) {

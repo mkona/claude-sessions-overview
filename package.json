@@ -2,7 +2,7 @@
   "name": "claude-sessions-overview",
   "displayName": "Claude Sessions",
   "description": "Every Claude Code session on this machine in one window: a sidebar of sessions across all projects, a chat tab per session, and the files each session changed.",
-  "version": "0.5.1",
+  "version": "0.6.1",
   "publisher": "milo",
   "private": true,
   "license": "MIT",
@@ -159,6 +159,12 @@
         "title": "Collapse All Projects",
         "category": "Claude Sessions",
         "icon": "$(collapse-all)"
+      },
+      {
+        "command": "claudeSessions.sftpSetProfile",
+        "title": "SFTP: Set Profile for This Project",
+        "category": "Claude Sessions",
+        "icon": "$(cloud-upload)"
       }
     ],
     "menus": {
@@ -348,6 +354,19 @@
           "minimum": 0.5,
           "description": "How often to fetch usage from Anthropic."
         },
+        "claudeSessions.sessionView": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "chat"
+          ],
+          "enumDescriptions": [
+            "Run the real claude CLI in an editor tab (claude --resume).",
+            "Use the extension's own chat tab built on the Agent SDK."
+          ],
+          "default": "terminal",
+          "description": "How a session opens in this window."
+        },
         "claudeSessions.openIn": {
           "type": "string",
           "enum": [
@@ -394,7 +413,7 @@
           "type": "number",
           "default": 20,
           "minimum": 0,
-          "description": "Stop a chat\u2019s Claude process after this many idle minutes. 0 keeps it running until the tab closes."
+          "description": "Stop a chat’s Claude process after this many idle minutes. 0 keeps it running until the tab closes."
         }
       }
     }

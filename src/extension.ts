@@ -9,6 +9,8 @@ import { PermissionModeName } from './chat/protocol';
 import { WindowCoordinator } from './focus';
 import { currentBranch, switchBranch, watchRepository } from './git';
 import { SessionsPanel } from './panel';
+import { PICK_PROFILE_COMMAND, SftpSync } from './sftpSync';
+import { TerminalSessions } from './terminals';
 import { defaultClaudeDir, SessionStore, StoreOptions } from './store';
 import { SessionInfo } from './types';
 import { fetchUsage, UsageSnapshot, usageSummary } from './usage';
@@ -23,6 +25,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const config = () => vscode.workspace.getConfiguration('claudeSessions');
   const claudeDir = () => config().get<string>('claudeDir') || defaultClaudeDir();
   const openInThisWindow = () => config().get<string>('openIn', 'thisWindow') !== 'projectWindow';
+  const useTerminal = () => config().get<string>('sessionView', 'terminal') !== 'chat';
   const claudeCommand = () => config().get<string>('claudeCommand') || 'claude';
   const catalog = new ClaudeCatalog(context.globalState, log);
   context.subscriptions.push(catalog);
@@ -48,13 +51,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     log.appendLine(`Session Changes view unavailable (needs a VS Code with a secondary sidebar): ${String(err)}`);
   }
 
-  async function ensureFolder(cwd: string, intent: OpenIntent): Promise<void> {
+  const sftp = new SftpSync(log, context.globalState);
+  context.subscriptions.push(sftp, vscode.commands.registerCommand(PICK_PROFILE_COMMAND, () => sftp.pickProfile()));
+
+  async function ensureFolder(cwd: string, intent: OpenIntent): Promise<boolean> {
     const result = await ensureProjectFolder(cwd, context, {
       enabled: config().get<boolean>('addProjectToWorkspace', true),
       pendingOpen: { ...intent, chats: chatManager.openChats() },
     });
-    if (result === 'restarting') log.appendLine(`Adding ${prettyPath(cwd)} to this window; the extension host restarts and the chat reopens.`);
+    if (result === 'restarting') log.appendLine(`Adding ${prettyPath(cwd)} to this window; the extension host restarts and the session reopens.`);
+    if (result === 'added') await sftp.folderAdded(path.resolve(cwd));
+    return result !== 'restarting';
   }
+
+  const terminals = new TerminalSessions({
+    extensionUri: context.extensionUri,
+    log,
+    claudeDir,
+    claudeCommand,
+    ensureProjectFolder: ensureFolder,
+    state: context.workspaceState,
+  });
 
   const chatManager = new ChatManager({
     extensionUri: context.extensionUri,
@@ -65,7 +82,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     defaultPermissionMode: () => config().get<PermissionModeName>('defaultPermissionMode') || 'default',
     defaultModel: () => config().get<string>('defaultModel') || undefined,
     idleShutdownMinutes: () => config().get<number>('idleShutdownMinutes', 20),
-    ensureProjectFolder: ensureFolder,
+    ensureProjectFolder: async (cwd, intent) => void (await ensureFolder(cwd, intent)),
+    terminalMode: useTerminal,
+    openInTerminal: (sessionId, cwd, title) => terminals.openById(sessionId, cwd, title),
     openDiff: (sessionId, cwd, filePath) =>
       changesView ? changesView.openDiff(sessionId, cwd, filePath) : Promise.reject(new Error('Session Changes view unavailable')),
     switchBranch,
@@ -121,6 +140,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         current = await store.load(options());
       } while (rerun);
       chatManager.updateSessions(current);
+      await terminals.updateSessions(current);
       pushSessions();
       updateStatusBar();
       notifyTransitions();
@@ -132,10 +152,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   function pushSessions(): void {
-    const owned = chatManager.ownedSessionIds();
+    const owned = new Set([...chatManager.ownedSessionIds(), ...terminals.ownedSessionIds()]);
     panel.update({
       sessions: owned.size ? current.map((s) => (owned.has(s.sessionId) ? { ...s, ownedHere: true } : s)) : current,
-      activeSessionId: chatManager.active()?.sessionId,
+      activeSessionId: (useTerminal() ? terminals.active() : chatManager.active())?.sessionId,
     });
   }
 
@@ -224,7 +244,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   async function goTo(session: SessionInfo, opts?: { preserveFocus?: boolean }): Promise<void> {
     if (openInThisWindow()) {
-      await chatManager.open(session, opts);
+      if (useTerminal()) await terminals.open(session);
+      else await chatManager.open(session, opts);
       return;
     }
     if (!session.live && session.entrypoint === 'cli' && !config().get<boolean>('resumeEndedCliSessions', true)) {
@@ -240,7 +261,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(cwd), { forceNewWindow: true });
       return;
     }
-    await chatManager.newSession(cwd);
+    if (useTerminal()) await terminals.newSession(cwd);
+    else await chatManager.newSession(cwd);
   }
 
   async function pickProjectAndStart(): Promise<void> {
@@ -285,7 +307,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!pendingOpen || typeof pendingOpen !== 'object' || typeof pendingOpen.cwd !== 'string') return;
     const session = pendingOpen.sessionId ? current.find((s) => s.sessionId === pendingOpen.sessionId) : undefined;
     if (session) await goTo(session);
-    else if (pendingOpen.sessionId && openInThisWindow()) await chatManager.openById(pendingOpen.sessionId, pendingOpen.cwd);
+    else if (pendingOpen.sessionId && openInThisWindow()) {
+      if (useTerminal()) await terminals.openById(pendingOpen.sessionId, pendingOpen.cwd);
+      else await chatManager.openById(pendingOpen.sessionId, pendingOpen.cwd);
+    }
     else await startSession(pendingOpen.cwd);
   }
 
@@ -295,7 +320,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     log,
     coordinator,
     chatManager,
+    terminals,
+    terminals.onDidChangeActive((chat) => {
+      changesView?.setActive(chat);
+      void sftp.activeProjectChanged(chat?.cwd);
+      pushSessions();
+    }),
+    terminals.onDidChangeOwned(() => pushSessions()),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (editor?.document.uri.scheme === 'file') void sftp.activeProjectChanged(editor.document.uri.fsPath);
+    }),
     chatManager.onDidChangeActive((chat) => {
+      void sftp.activeProjectChanged(chat?.cwd);
       changesView?.setActive(chat);
       pushSessions();
     }),
@@ -375,6 +411,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   await refresh();
   void refreshUsage();
   await chatManager.recoverTabs(Array.isArray(pendingOpen?.chats) ? pendingOpen.chats : []);
+  if (useTerminal()) await terminals.restore();
   await resumePendingOpen();
 }
 
